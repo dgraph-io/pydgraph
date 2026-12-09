@@ -3,10 +3,12 @@
 
 """Unit tests for surfacing the transaction-abort reason on AbortedError.
 
-The Dgraph server encodes the abort category as a ``"<code>: <detail>"`` prefix on the
-gRPC ABORTED status message. These tests verify that the prefix is parsed into an
-``AbortReason``, that the full message is preserved, and that aborts from a server which
-reports no reason degrade gracefully to ``UNKNOWN``.
+The Dgraph server frames every abort as
+``"<code>: Transaction has been aborted. Please retry. <detail>"`` on the gRPC ABORTED
+status message, and drops the ``"<code>: "`` prefix when no published category fits. These
+tests verify that the prefix is parsed into an ``AbortReason``, that the full message is
+preserved, and that aborts from a server which reports no reason degrade gracefully to
+``UNKNOWN``.
 """
 
 from __future__ import annotations
@@ -16,10 +18,16 @@ import unittest
 import pydgraph
 from pydgraph import errors
 
-# Verbatim messages the server sends, from the abort-detail constants in
-# dgraph/cmd/zero/oracle.go. Kept literal rather than abbreviated so these fixtures stay
-# a faithful record of the wire format: several now contain colons of their own after the
-# category prefix, which is exactly the case the parser has to get right.
+# The sentence a server without abort reasons sent for every abort. A current server still
+# puts it in every abort message, so code that recognizes aborts by message text keeps working.
+LEGACY_SENTENCE = "Transaction has been aborted. Please retry"
+
+# Verbatim messages the server sends, as framed by abortReason() in
+# dgraph/cmd/zero/oracle.go: "<category>: <legacy sentence>. <detail>". Kept literal rather
+# than abbreviated so these fixtures stay a faithful record of the wire format: several
+# contain colons of their own after the category prefix, which is exactly the case the
+# parser has to get right. TestAbortVocabulary in dgraph/cmd/zero/oracle_reason_test.go pins
+# the same set.
 SERVER_CONFLICT = (
     "conflict: Transaction has been aborted. Please retry. Another transaction "
     "committed to one of the same keys. The conflicting key cannot be identified: it "
@@ -28,32 +36,51 @@ SERVER_CONFLICT = (
     "same value conflict"
 )
 SERVER_STALE_STARTTS = (
-    "stale-startts: Transaction start timestamp is older than the oldest timestamp Zero "
-    "can still validate (Zero leader change, or its conflict map was trimmed at a "
-    "snapshot). Please retry"
+    "stale-startts: Transaction has been aborted. Please retry. Its start timestamp is "
+    "older than the oldest timestamp Zero can still validate (Zero leader change, or its "
+    "conflict map was trimmed at a snapshot)"
 )
 SERVER_MOVE_IN_FLIGHT = (
-    "predicate-move: Commits on predicate name are blocked due to predicate move"
+    "predicate-move: Transaction has been aborted. Please retry. Commits on predicate "
+    "name are blocked due to predicate move"
 )
 SERVER_MOVE_COMPLETED = (
-    "predicate-move: Mutation done in group: 1. Predicate name assigned to 2"
+    "predicate-move: Transaction has been aborted. Please retry. Mutation done in group: "
+    "1. Predicate name assigned to 2"
 )
 
 # Causes the server deliberately leaves uncategorized: it says what happened, but no
-# published category fits, so it sends the detail with no prefix rather than implying a
-# wrong remedy.
+# published category fits, so it sends the legacy sentence and the detail with no prefix
+# rather than implying a wrong remedy.
 SERVER_PRE_ABORTED = (
     "Transaction has been aborted. Please retry. It was already aborted before this "
-    "commit was decided, which happens when a schema update or a drop-predicate cancels "
-    "pending transactions on a predicate it touched, or when the server ages out "
-    'transactions idle for longer than --limit "txn-abort-after"'
+    "commit was decided, for example because a schema update or a drop-predicate "
+    "cancelled pending transactions on a predicate it touched, the server aged it out "
+    'after --limit "txn-abort-after" of idleness, or the client discarded it concurrently'
 )
-SERVER_TABLET_NIL = "Tablet for name is nil"
-SERVER_MALFORMED_KEY = "Unable to find group id in 1name"
+SERVER_TABLET_NIL = "Transaction has been aborted. Please retry. Tablet for name is nil"
+SERVER_MALFORMED_KEY = (
+    "Transaction has been aborted. Please retry. Unable to find group id in 1name"
+)
 SERVER_BAD_GROUP_ID = (
-    'unable to parse group id from xname: strconv.Atoi: parsing "x": invalid syntax'
+    "Transaction has been aborted. Please retry. unable to parse group id from x-0-name: "
+    'strconv.ParseUint: parsing "x": invalid syntax'
 )
-SERVER_CTX_CANCELLED = "context canceled"
+SERVER_CTX_CANCELLED = "Transaction has been aborted. Please retry. context canceled"
+
+SERVER_CATEGORIZED = (
+    SERVER_CONFLICT,
+    SERVER_STALE_STARTTS,
+    SERVER_MOVE_IN_FLIGHT,
+    SERVER_MOVE_COMPLETED,
+)
+SERVER_UNCATEGORIZED = (
+    SERVER_PRE_ABORTED,
+    SERVER_TABLET_NIL,
+    SERVER_MALFORMED_KEY,
+    SERVER_BAD_GROUP_ID,
+    SERVER_CTX_CANCELLED,
+)
 
 
 class TestAbortReason(unittest.TestCase):
@@ -111,35 +138,42 @@ class TestAbortReason(unittest.TestCase):
         # A current server also sends aborts with no category, for causes no published
         # category fits. The message still explains what happened; only the
         # machine-readable code is absent. These are the real messages, not invented.
-        for message in (
-            SERVER_PRE_ABORTED,
-            SERVER_TABLET_NIL,
-            SERVER_MALFORMED_KEY,
-            SERVER_BAD_GROUP_ID,
-            SERVER_CTX_CANCELLED,
-        ):
+        for message in SERVER_UNCATEGORIZED:
             err = errors.AbortedError(message)
             assert err.reason == pydgraph.AbortReason.UNKNOWN, message
             assert str(err) == message, "the explanation must survive intact"
 
     def test_uncategorized_lookalikes_are_not_misparsed(self) -> None:
-        # The out-of-band abort opens with the exact sentence a pre-feature server sent
+        # Every uncategorized abort opens with the exact sentence a pre-feature server sent
         # for every abort, and the malformed-group-id message carries a colon of its own.
         # Neither may be mistaken for a category: a false CONFLICT would tell a caller to
         # retry something that cannot succeed.
-        assert SERVER_PRE_ABORTED.startswith(
-            "Transaction has been aborted. Please retry"
-        )
-        assert (
-            errors.AbortedError(SERVER_PRE_ABORTED).reason
-            == pydgraph.AbortReason.UNKNOWN
-        )
+        for message in SERVER_UNCATEGORIZED:
+            assert message.startswith(LEGACY_SENTENCE + ". "), message
+            assert (
+                errors.AbortedError(message).reason == pydgraph.AbortReason.UNKNOWN
+            ), message
 
         assert ":" in SERVER_BAD_GROUP_ID
         assert (
             errors.AbortedError(SERVER_BAD_GROUP_ID).reason
             == pydgraph.AbortReason.UNKNOWN
         )
+
+    def test_every_server_message_keeps_the_legacy_sentence(self) -> None:
+        # The compatibility contract of the wire format: whatever the category, the
+        # message still contains the sentence older servers sent, so code that recognizes
+        # an abort by its text keeps recognizing it.
+        for message in SERVER_CATEGORIZED:
+            after_category = message.split(":", 1)[1].strip()
+            assert after_category.startswith(LEGACY_SENTENCE + ". "), message
+            assert LEGACY_SENTENCE in str(errors.AbortedError(message))
+        for message in SERVER_UNCATEGORIZED:
+            assert LEGACY_SENTENCE in str(errors.AbortedError(message))
+
+    def test_default_message_is_the_legacy_sentence(self) -> None:
+        # AbortedError() with no arguments must keep the message older code matches on.
+        assert str(errors.AbortedError()) == LEGACY_SENTENCE
 
     # --- Parsing robustness ---
 

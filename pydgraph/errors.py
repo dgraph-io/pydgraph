@@ -18,9 +18,9 @@ __status__ = "development"
 class AbortReason(enum.Enum):
     """The category of a transaction abort, as reported by the Dgraph server.
 
-    The server encodes the reason as a ``"<code>: <detail>"`` prefix on the gRPC
-    ABORTED status message; :func:`parse_abort_reason` maps that prefix to one of
-    these values.
+    The server puts the category in front of the gRPC ABORTED status message, as
+    ``"<code>: Transaction has been aborted. Please retry. <detail>"``;
+    :func:`parse_abort_reason` maps that prefix to one of these values.
 
     - ``CONFLICT`` — a write-write conflict with another concurrent transaction;
       retrying with a fresh transaction is the expected response. The server cannot
@@ -39,9 +39,10 @@ class AbortReason(enum.Enum):
     - ``UNKNOWN`` — no category was reported. This covers aborts from older servers,
       which do not categorize at all, and aborts a current server declines to
       categorize because no published category fits — for example a transaction
-      already aborted out of band by a schema change or the idle-transaction reaper,
-      a cancelled request, or a predicate no group currently serves. The message
-      still explains what happened; only the machine-readable category is absent.
+      already aborted out of band (by a schema change, the idle-transaction reaper,
+      or a concurrent discard of the same transaction), a cancelled request, or a
+      predicate no group currently serves. The message still explains what happened;
+      only the machine-readable category is absent.
 
     Categories are matched on the message prefix, and an unrecognized prefix degrades
     to ``UNKNOWN``. A newer server may therefore introduce categories this enum does
@@ -57,9 +58,11 @@ class AbortReason(enum.Enum):
 def parse_abort_reason(message: str | None) -> AbortReason:
     """Parses the abort category from a server abort message.
 
-    The reason is the ``"<code>: <detail>"`` prefix; matching is case-insensitive and
-    tolerant of surrounding whitespace. Only the *first* colon delimits the category —
-    several server messages contain colons of their own in the detail that follows.
+    The category is the text before the first colon of
+    ``"<code>: Transaction has been aborted. Please retry. <detail>"``; matching is
+    case-insensitive and tolerant of surrounding whitespace. Only the *first* colon
+    delimits the category — several server messages contain colons of their own in the
+    detail that follows.
 
     A message with no recognized prefix returns :attr:`AbortReason.UNKNOWN`. That is
     the expected result both for a pre-feature server and for causes a current server
