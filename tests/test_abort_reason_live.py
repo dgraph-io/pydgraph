@@ -77,21 +77,24 @@ def _await_commits_work(client: pydgraph.DgraphClient, timeout: float = 60.0) ->
     """
     deadline = time.time() + timeout
     last_error: Exception | None = None
-    while time.time() < deadline:
+    while (remaining := deadline - time.time()) > 0:
+        # Bound every RPC of an attempt, so one left pending by the restart fails the
+        # attempt instead of hanging the test past its budget.
+        rpc_timeout = min(remaining, 10.0)
         probe = client.txn()
         try:
-            probe.mutate(set_obj={"probe": "after-zero-restart"})
-            probe.commit()
+            probe.mutate(set_obj={"probe": "after-zero-restart"}, timeout=rpc_timeout)
+            probe.commit(timeout=rpc_timeout)
         except Exception as error:
             last_error = error
-            time.sleep(1)
         else:
             return
         finally:
             try:
-                probe.discard()
+                probe.discard(timeout=rpc_timeout)
             except Exception:
                 pass
+        time.sleep(1)
     raise AssertionError(
         f"cluster did not accept commits within {timeout:.0f}s of restarting Zero"
     ) from last_error
