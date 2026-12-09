@@ -14,9 +14,14 @@ all the way to AbortedError.reason:
                      mutated it; the post-move commit is rejected. Requires a multi-group
                      cluster and the Zero admin HTTP endpoint (TEST_ZERO_HTTP).
 
-Each test skips cleanly when the infrastructure it needs is not configured, so the file is
-safe to include in the default suite. Configure via env vars:
+These tests are opt-in. They run drop_all and, for the stale-startts case, restart Zero, so
+they must only ever touch a cluster dedicated to them (tests/docker-compose.multigroup.yml),
+never the ACL-enabled cluster the rest of the suite shares. They also need a server that
+reports abort reasons (dgraph-io/dgraph#9747). Without TEST_ABORT_REASON_LIVE the whole
+class is skipped, which is what happens in the default ``make test`` run. Once opted in, a
+test whose own infrastructure is not configured is still skipped. Configure via env vars:
 
+  TEST_ABORT_REASON_LIVE  set to "true" to run this file at all
   TEST_SERVER_ADDR   alpha gRPC (default localhost:9180)
   TEST_ZERO_HTTP     zero HTTP admin, e.g. localhost:6180 (enables predicate-move)
   TEST_ZERO_CONTAINER  docker/podman container name of Zero (enables stale-startts restart)
@@ -35,6 +40,10 @@ import urllib.request
 
 import pydgraph
 
+# The sentence every abort message carries, with or without a category in front of it.
+LEGACY_SENTENCE = "Transaction has been aborted. Please retry"
+
+ENABLED = os.getenv("TEST_ABORT_REASON_LIVE", "").strip().lower() == "true"
 SERVER_ADDR = os.getenv("TEST_SERVER_ADDR", "localhost:9180")
 ZERO_HTTP = os.getenv("TEST_ZERO_HTTP")
 ZERO_CONTAINER = os.getenv("TEST_ZERO_CONTAINER")
@@ -45,12 +54,47 @@ DOCKER = os.getenv("TEST_DOCKER_CMD", "docker")
 def _restart_zero() -> None:
     if ZERO_RESTART_CMD:
         subprocess.run(ZERO_RESTART_CMD, shell=True, check=True, timeout=60)  # noqa: S602
-    else:
+    elif ZERO_CONTAINER:
         subprocess.run([DOCKER, "restart", ZERO_CONTAINER], check=True, timeout=60)  # noqa: S603
+    else:
+        raise RuntimeError(
+            "set TEST_ZERO_CONTAINER or TEST_ZERO_RESTART_CMD to restart Zero"
+        )
 
 
 def _client() -> pydgraph.DgraphClient:
     return pydgraph.DgraphClient(pydgraph.DgraphClientStub(SERVER_ADDR))
+
+
+def _await_commits_work(client: pydgraph.DgraphClient, timeout: float = 60.0) -> None:
+    """Blocks until a brand-new transaction can mutate and commit.
+
+    Used after restarting Zero. Zero having a leader again is not enough: until the
+    Alpha's own membership view catches up it has no Zero connection, and a commit fails
+    with a transport error rather than an abort. A transaction commits only once, so the
+    stale one cannot be retried; a fresh transaction committing proves the Alpha can reach
+    Zero again.
+    """
+    deadline = time.time() + timeout
+    last_error: Exception | None = None
+    while time.time() < deadline:
+        probe = client.txn()
+        try:
+            probe.mutate(set_obj={"probe": "after-zero-restart"})
+            probe.commit()
+        except Exception as error:
+            last_error = error
+            time.sleep(1)
+        else:
+            return
+        finally:
+            try:
+                probe.discard()
+            except Exception:
+                pass
+    raise AssertionError(
+        f"cluster did not accept commits within {timeout:.0f}s of restarting Zero"
+    ) from last_error
 
 
 def _zero_state() -> dict:
@@ -84,6 +128,11 @@ def _move_tablet(pred: str, group: str) -> None:
         resp.read()
 
 
+@unittest.skipUnless(
+    ENABLED,
+    "set TEST_ABORT_REASON_LIVE=true to run against a dedicated cluster "
+    "(tests/docker-compose.multigroup.yml); these tests run drop_all",
+)
 class TestAbortReasonLive(unittest.TestCase):
     def setUp(self) -> None:
         self.client = _client()
@@ -102,7 +151,7 @@ class TestAbortReasonLive(unittest.TestCase):
         with self.assertRaises(pydgraph.AbortedError) as ctx:
             txn2.commit()
         assert ctx.exception.reason == pydgraph.AbortReason.CONFLICT
-        assert "conflict" in str(ctx.exception)
+        assert f"conflict: {LEGACY_SENTENCE}" in str(ctx.exception)
 
     @unittest.skipUnless(
         ZERO_CONTAINER or ZERO_RESTART_CMD,
@@ -114,15 +163,16 @@ class TestAbortReasonLive(unittest.TestCase):
         txn.mutate(set_obj={"name": "Manish"})
 
         # Restart Zero; on coming back it renews its lease and advances startTxnTs past the
-        # start ts above, making this transaction stale. Sleeps give the leader time to
-        # re-establish (lease renewal runs on becoming leader).
+        # start ts above, making this transaction stale. Then wait until the cluster can
+        # arbitrate commits again before committing the stale transaction, which can only
+        # be attempted once.
         _restart_zero()
-        time.sleep(8)
+        _await_commits_work(self.client)
 
         with self.assertRaises(pydgraph.AbortedError) as ctx:
             txn.commit()
         assert ctx.exception.reason == pydgraph.AbortReason.STALE_STARTTS
-        assert "stale-startts" in str(ctx.exception)
+        assert f"stale-startts: {LEGACY_SENTENCE}" in str(ctx.exception)
 
     @unittest.skipUnless(
         ZERO_HTTP, "set TEST_ZERO_HTTP and run a multi-group cluster for predicate-move"
@@ -160,7 +210,7 @@ class TestAbortReasonLive(unittest.TestCase):
         with self.assertRaises(pydgraph.AbortedError) as ctx:
             txn.commit()
         assert ctx.exception.reason == pydgraph.AbortReason.PREDICATE_MOVE
-        assert "predicate-move" in str(ctx.exception)
+        assert f"predicate-move: {LEGACY_SENTENCE}" in str(ctx.exception)
 
 
 if __name__ == "__main__":

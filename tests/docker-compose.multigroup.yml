@@ -3,7 +3,9 @@
 # predicate-move case; the single zero is restartable for the stale-startts case.
 #
 # Usage:
+#   # dgraph/dgraph:local must come from a dgraph build with dgraph-io/dgraph#9747
 #   DGRAPH_IMAGE_TAG=local docker compose -f tests/docker-compose.multigroup.yml up -d
+#   TEST_ABORT_REASON_LIVE=true \
 #   TEST_SERVER_ADDR=localhost:9180 \
 #   TEST_ZERO_HTTP=localhost:6180 \
 #   TEST_ZERO_RESTART_CMD="docker compose -f tests/docker-compose.multigroup.yml restart zero1" \
