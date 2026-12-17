@@ -364,6 +364,26 @@ finally:
   txn.discard()
 ```
 
+`AbortedError.reason` says why the server aborted the transaction, as a `pydgraph.AbortReason`:
+`CONFLICT`, `PREDICATE_MOVE`, `STALE_STARTTS` or `UNKNOWN`. Use it when a conflict and a predicate
+move need different handling:
+
+```python
+try:
+  txn.commit()
+except pydgraph.AbortedError as e:
+  if e.reason == pydgraph.AbortReason.PREDICATE_MOVE:
+    # A predicate is moving between groups: back off, then retry.
+    ...
+  else:
+    # Retry with a new transaction.
+    ...
+```
+
+The reason needs a Dgraph server that reports abort reasons
+([dgraph-io/dgraph#9747](https://github.com/dgraph-io/dgraph/pull/9747)). Against an older server it
+is `UNKNOWN`, and `str(e)` always carries the server's full explanation.
+
 #### Using Transaction with Context Manager
 
 The Python context manager will automatically perform the "`commit`" action after all queries and
