@@ -38,6 +38,8 @@ import time
 import unittest
 import urllib.request
 
+import grpc
+
 import pydgraph
 
 # The sentence every abort message carries, with or without a category in front of it.
@@ -64,6 +66,40 @@ def _restart_zero() -> None:
 
 def _client() -> pydgraph.DgraphClient:
     return pydgraph.DgraphClient(pydgraph.DgraphClientStub(SERVER_ADDR))
+
+
+def _is_starting_up(error: Exception) -> bool:
+    """Whether error is what a cluster that is still starting returns.
+
+    That is a connection that cannot be made yet, or an Alpha that answers but is not ready
+    to serve. Anything else, such as a rejected login, is a real failure.
+    """
+    if isinstance(error, (pydgraph.RetriableError, pydgraph.ConnectionError)):
+        return True
+    code = getattr(error, "code", None)
+    return callable(code) and code() == grpc.StatusCode.UNAVAILABLE
+
+
+def _drop_all_when_ready(client: pydgraph.DgraphClient, timeout: float = 60.0) -> None:
+    """Runs drop_all, waiting out a cluster that is still starting.
+
+    ``docker compose up -d`` returns before the Alpha accepts requests, so the first call of
+    a run can reach a cluster that is not up yet. Only that is retried, and only until the
+    timeout; any other error is raised at once.
+    """
+    deadline = time.time() + timeout
+    while True:
+        # Bound the RPC by what is left of the budget, so a call the starting cluster never
+        # answers cannot hang the test.
+        rpc_timeout = max(deadline - time.time(), 1.0)
+        try:
+            client.alter(pydgraph.Operation(drop_all=True), timeout=rpc_timeout)
+        except Exception as error:
+            if not _is_starting_up(error) or time.time() >= deadline:
+                raise
+            time.sleep(1)
+        else:
+            return
 
 
 def _await_commits_work(client: pydgraph.DgraphClient, timeout: float = 60.0) -> None:
@@ -139,7 +175,7 @@ def _move_tablet(pred: str, group: str) -> None:
 class TestAbortReasonLive(unittest.TestCase):
     def setUp(self) -> None:
         self.client = _client()
-        self.client.alter(pydgraph.Operation(drop_all=True))
+        _drop_all_when_ready(self.client)
 
     def test_conflict_reports_conflict_reason(self) -> None:
         txn = self.client.txn()
@@ -189,11 +225,10 @@ class TestAbortReasonLive(unittest.TestCase):
         seed.commit()
         time.sleep(1)
 
-        found = _find_tablet("name")
+        src = _group_of("name")
         groups = sorted(_zero_state().get("groups", {}).keys())
-        if found is None or len(groups) < 2:
+        if src is None or len(groups) < 2:
             self.skipTest("need a multi-group cluster serving predicate 'name'")
-        src, _tablet_key = found
         dst = next(g for g in groups if g != src)
 
         # Mutate "name" while it is on `src` (the txn's Preds will reference `src`), but
