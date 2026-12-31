@@ -470,6 +470,7 @@ def test_reason_from_a_real_async_error() -> None:
         grpc.aio.Metadata(),
         grpc.aio.Metadata(("grpc-status-details-bin", WIRE_DETAILS)),
         details=WIRE_MESSAGE,
+        debug_error_string=None,
     )
     assert util.abort_reason(error) == STALE_STARTTS
     with pytest.raises(pydgraph.AbortedError) as caught:
