@@ -384,6 +384,10 @@ The reason needs a Dgraph server that reports abort reasons
 ([dgraph-io/dgraph#9747](https://github.com/dgraph-io/dgraph/pull/9747)). Against an older server it
 is `UNKNOWN`, and `str(e)` always carries the server's full explanation.
 
+pydgraph reads the reason from the structured error detail a current server attaches to the abort.
+Against a server that predates the detail it reads the prefix on the abort message, so the same code
+works with both.
+
 #### Using Transaction with Context Manager
 
 The Python context manager will automatically perform the "`commit`" action after all queries and

@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/) and this project
 adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+**Changed**
+
+- `AbortedError.reason` is read from the structured error detail (`google.rpc.ErrorInfo`) that
+  Dgraph servers with [dgraph-io/dgraph#9940](https://github.com/dgraph-io/dgraph/pull/9940) attach
+  to an abort. Against a server that sends only the message prefix, the prefix is parsed as before.
+  The values of `AbortReason` and the error message are unchanged.
+- New runtime dependency: `googleapis-common-protos`, which provides the `google.rpc` messages the
+  detail is made of.
+
 ## [v25.2.0] - 2026-02-25
 
 **Added**
