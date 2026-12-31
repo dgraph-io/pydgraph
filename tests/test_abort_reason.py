@@ -495,7 +495,11 @@ class AbortingDgraph(api_pb2_grpc.DgraphServicer):
 @pytest.fixture
 def aborting_server() -> Iterator[str]:
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
-    api_pb2_grpc.add_DgraphServicer_to_server(AbortingDgraph(), server)
+    # The type stubs mark every servicer method abstract, so a type checker rejects creating an
+    # AbortingDgraph directly. At run time the generated base class answers UNIMPLEMENTED for the
+    # methods this test does not override, which is all it needs.
+    servicer_class: Any = AbortingDgraph
+    api_pb2_grpc.add_DgraphServicer_to_server(servicer_class(), server)
     port = server.add_insecure_port("localhost:0")
     server.start()
     yield f"localhost:{port}"
