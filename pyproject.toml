@@ -23,7 +23,11 @@ classifiers = [
   'Programming Language :: Python :: 3.13',
   'Programming Language :: Python :: 3.14',
 ]
-dependencies = ["grpcio>=1.65.0,<2.0.0", "protobuf>=4.23.0,<7.0.0"]
+dependencies = [
+  "grpcio>=1.65.0,<2.0.0",
+  "protobuf>=4.23.0,<7.0.0",
+  "googleapis-common-protos>=1.57.0,<2.0.0",
+]
 dynamic = ["version"]
 
 [tool.setuptools.dynamic]

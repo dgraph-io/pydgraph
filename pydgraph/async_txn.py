@@ -341,7 +341,9 @@ class AsyncTxn:
             The original error otherwise
         """
         if util.is_aborted_error(error):
-            raise errors.AbortedError(util.abort_error_message(error))
+            raise errors.AbortedError(
+                util.abort_error_message(error), reason=util.abort_reason(error)
+            )
 
         if util.is_retriable_error(error):
             raise errors.RetriableError(error)
@@ -437,7 +439,9 @@ class AsyncTxn:
             The original error otherwise
         """
         if util.is_aborted_error(error):
-            raise errors.AbortedError(util.abort_error_message(error))
+            raise errors.AbortedError(
+                util.abort_error_message(error), reason=util.abort_reason(error)
+            )
 
         raise error
 

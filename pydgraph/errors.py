@@ -18,9 +18,12 @@ __status__ = "development"
 class AbortReason(enum.Enum):
     """The category of a transaction abort, as reported by the Dgraph server.
 
-    The server puts the category in front of the gRPC ABORTED status message, as
-    ``"<code>: Transaction has been aborted. Please retry. <detail>"``;
-    :func:`parse_abort_reason` maps that prefix to one of these values.
+    The server reports the category twice on the gRPC ABORTED status: as the reason of a
+    ``google.rpc.ErrorInfo`` detail, and in front of the status message, as
+    ``"<code>: Transaction has been aborted. Please retry. <detail>"``. pydgraph reads
+    the detail first and falls back to the prefix, which is all an older server sends
+    (see :func:`pydgraph.util.abort_reason`); :func:`parse_abort_reason` maps the prefix
+    to one of these values.
 
     - ``CONFLICT`` — a write-write conflict with another concurrent transaction;
       retrying with a fresh transaction is the expected response. The server cannot
@@ -40,19 +43,45 @@ class AbortReason(enum.Enum):
       which do not categorize at all, and aborts a current server declines to
       categorize because no published category fits — for example a transaction
       already aborted out of band (by a schema change, the idle-transaction reaper,
-      or a concurrent discard of the same transaction), a cancelled request, or a
-      predicate no group currently serves. The message still explains what happened;
-      only the machine-readable category is absent.
+      or a concurrent discard of the same transaction), or a predicate no group
+      currently serves. The message still explains what happened; only the
+      machine-readable category is absent.
 
-    Categories are matched on the message prefix, and an unrecognized prefix degrades
-    to ``UNKNOWN``. A newer server may therefore introduce categories this enum does
-    not name without breaking this client.
+    A category this enum does not name degrades to ``UNKNOWN``, wherever it was read
+    from. A newer server may therefore introduce categories without breaking this
+    client.
+
+    The values are the server's own strings. ``tests/test_abort_reason.py`` checks them
+    against ``tests/abort_reasons.json``, a copy of the file the server generates from
+    its category table.
     """
 
     CONFLICT = "conflict"
     PREDICATE_MOVE = "predicate-move"
     STALE_STARTTS = "stale-startts"
     UNKNOWN = "unknown"
+
+
+#: The domain of the ``google.rpc.ErrorInfo`` detail that carries an abort's category.
+#: A detail with any other domain says nothing about the category and is ignored.
+ABORT_ERROR_INFO_DOMAIN = "dgraph.io"
+
+
+def abort_reason_from_category(category: str | None) -> AbortReason:
+    """Returns the abort reason for a category exactly as the server spells it.
+
+    This is what the reason of the server's ``ErrorInfo`` detail holds: the category
+    itself, so nothing is parsed. A category this client does not name returns
+    :attr:`AbortReason.UNKNOWN`.
+    """
+    for reason in (
+        AbortReason.CONFLICT,
+        AbortReason.PREDICATE_MOVE,
+        AbortReason.STALE_STARTTS,
+    ):
+        if category == reason.value:
+            return reason
+    return AbortReason.UNKNOWN
 
 
 def parse_abort_reason(message: str | None) -> AbortReason:
@@ -70,22 +99,16 @@ def parse_abort_reason(message: str | None) -> AbortReason:
     """
     if not message:
         return AbortReason.UNKNOWN
-    code = message.split(":", 1)[0].strip().lower()
-    for reason in (
-        AbortReason.CONFLICT,
-        AbortReason.PREDICATE_MOVE,
-        AbortReason.STALE_STARTTS,
-    ):
-        if code == reason.value:
-            return reason
-    return AbortReason.UNKNOWN
+    return abort_reason_from_category(message.split(":", 1)[0].strip().lower())
 
 
 class AbortedError(Exception):
     """Error thrown by aborted transactions.
 
-    The parsed abort category is available as :attr:`reason`; the full server message
-    remains available via ``str(error)``.
+    The abort category is available as :attr:`reason`; the full server message remains
+    available via ``str(error)``. pydgraph passes ``reason`` in, as
+    :func:`pydgraph.util.abort_reason` finds it. When no ``reason`` is given it is
+    parsed from the message.
     """
 
     def __init__(
